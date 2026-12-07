@@ -1,0 +1,79 @@
+name: 'Supabase RLS Guard'
+description: 'Static Supabase RLS, SECURITY DEFINER RPC & service-key audit for PRs with SARIF Code Scanning and Markdown summaries.'
+author: 'PabloIan92'
+
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  path:
+    description: 'Directory containing SQL migrations and frontend client files to audit'
+    required: false
+    default: '.'
+  fail-on:
+    description: 'Minimum severity that fails the CI check (critical, high, or none)'
+    required: false
+    default: 'critical'
+  sarif-file:
+    description: 'Output path for SARIF 2.1.0 report compatible with GitHub Code Scanning'
+    required: false
+    default: 'supabase-rls-guard.sarif'
+  comment-pr:
+    description: 'Post or update a Markdown audit summary comment on Pull Requests (true or false)'
+    required: false
+    default: 'true'
+  pro-license-key:
+    description: 'Optional Gumroad Pro license key for SQL remediation patches and custom ignore rules'
+    required: false
+    default: ''
+
+outputs:
+  score:
+    description: 'Security score from 0 to 100'
+    value: ${{ steps.audit.outputs.score }}
+  findings-count:
+    description: 'Total number of security findings detected'
+    value: ${{ steps.audit.outputs.findings-count }}
+  critical-count:
+    description: 'Number of CRITICAL findings detected'
+    value: ${{ steps.audit.outputs.critical-count }}
+  sarif-path:
+    description: 'Path to the generated SARIF 2.1.0 report file'
+    value: ${{ steps.audit.outputs.sarif-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run Supabase RLS Guard Audit
+      id: audit
+      shell: bash
+      env:
+        AUDIT_PATH: ${{ inputs.path }}
+        AUDIT_FAIL_ON: ${{ inputs.fail-on }}
+        AUDIT_SARIF_FILE: ${{ inputs.sarif-file }}
+        AUDIT_COMMENT_PR: ${{ inputs.comment-pr }}
+        PRO_LICENSE_KEY: ${{ inputs.pro-license-key }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        MD_FILE="$(mktemp)"
+        COMMENT_FLAG=""
+        if [ "${AUDIT_COMMENT_PR}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+          COMMENT_FLAG="--post-pr-comment"
+        fi
+        set +e
+        python3 "${GITHUB_ACTION_PATH}/src/audit.py" \
+          "${AUDIT_PATH}" \
+          --fail-on "${AUDIT_FAIL_ON}" \
+          --format md \
+          --sarif-file "${AUDIT_SARIF_FILE}" \
+          --markdown-file "${MD_FILE}" \
+          ${COMMENT_FLAG}
+        EXIT_CODE=$?
+        set -e
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "${MD_FILE}" ]; then
+          cat "${MD_FILE}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        rm -f "${MD_FILE}"
+        exit "${EXIT_CODE}"

@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Unit Tests (Python stdlib)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run unittest suite
+        run: python3 -m unittest discover -s tests -v
+
+  dogfood-action:
+    name: Dogfood Supabase RLS Guard Action
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Audit safe fixture (expect PASS and score 100)
+        id: safe_audit
+        uses: ./
+        with:
+          path: 'fixtures/safe'
+          fail-on: 'high'
+          sarif-file: 'safe-audit.sarif'
+          comment-pr: 'false'
+
+      - name: Verify safe fixture outputs
+        run: |
+          echo "Safe score: ${{ steps.safe_audit.outputs.score }}"
+          echo "Safe findings: ${{ steps.safe_audit.outputs.findings-count }}"
+          echo "Safe critical: ${{ steps.safe_audit.outputs.critical-count }}"
+          echo "Safe SARIF: ${{ steps.safe_audit.outputs.sarif-path }}"
+          test "${{ steps.safe_audit.outputs.score }}" = "100"
+          test "${{ steps.safe_audit.outputs.findings-count }}" = "0"
+          test "${{ steps.safe_audit.outputs.critical-count }}" = "0"
+          test -f "${{ steps.safe_audit.outputs.sarif-path }}"
+
+      - name: Audit vulnerable fixture (expect findings & valid SARIF)
+        id: vuln_audit
+        uses: ./
+        with:
+          path: 'fixtures/vulnerable'
+          fail-on: 'none'
+          sarif-file: 'vuln-audit.sarif'
+          comment-pr: 'false'
+
+      - name: Verify vulnerable fixture outputs and SARIF 2.1.0 schema
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          score = int("${{ steps.vuln_audit.outputs.score }}")
+          findings_count = int("${{ steps.vuln_audit.outputs.findings-count }}")
+          critical_count = int("${{ steps.vuln_audit.outputs.critical-count }}")
+          sarif_path = Path("${{ steps.vuln_audit.outputs.sarif-path }}")
+
+          assert score < 50, f"Expected vulnerable score < 50, got {score}"
+          assert findings_count >= 5, f"Expected >= 5 findings, got {findings_count}"
+          assert critical_count >= 2, f"Expected >= 2 critical findings, got {critical_count}"
+          assert sarif_path.is_file(), f"SARIF missing at {sarif_path}"
+
+          sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+          assert sarif["version"] == "2.1.0"
+          rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+          expected = {"RLS-001", "RLS-002", "RPC-001", "RPC-002", "SEC-001"}
+          assert expected.issubset(rule_ids), f"Missing rules: {expected - rule_ids}"
+          print(f"Verified vulnerable dogfood: score={score}, findings={findings_count}, rules={sorted(rule_ids)}")
+          PY
